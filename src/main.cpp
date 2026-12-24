@@ -371,7 +371,7 @@ static std::optional<std::map<std::string, NowPlaying>> fetchNowPlaying(std::str
         return c;
     }();
     auto r = cli.Get("/Sessions?activeWithinSeconds=900",
-                     {{"Authorization", "MediaBrowser Token=\"" + cfg.jellyfinKey + "\""}});
+                     httplib::Headers{{"Authorization", "MediaBrowser Token=\"" + cfg.jellyfinKey + "\""}});
     if (!r) { err = "Jellyfin injoignable: " + httplib::to_string(r.error()); return std::nullopt; }
     if (r->status != 200) { err = "Jellyfin HTTP " + std::to_string(r->status); return std::nullopt; }
     json arr = json::parse(r->body, nullptr, false);
@@ -712,7 +712,7 @@ static json discordMe(const std::string& access)
     httplib::Client cli("https://discord.com");
     cli.set_connection_timeout(10);
     cli.set_read_timeout(20);
-    auto r = cli.Get("/api/v10/users/@me", {{"Authorization", "Bearer " + access}});
+    auto r = cli.Get("/api/v10/users/@me", httplib::Headers{{"Authorization", "Bearer " + access}});
     if (!r || r->status != 200) return json();
     return json::parse(r->body, nullptr, false);
 }
