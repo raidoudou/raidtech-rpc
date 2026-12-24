@@ -8,10 +8,15 @@ RUN apt-get update \
       libasound2 libpulse0 libx11-6 \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-ARG HTTPLIB_VERSION=v0.18.1
+# En-têtes épinglés par version ET par empreinte SHA-256 : le build échoue si le fichier
+# téléchargé diffère. Pour changer de version, mettre à jour la version et l'empreinte ensemble.
+ARG HTTPLIB_VERSION=v0.72.0
+ARG HTTPLIB_SHA256=f80415b523826eba32ce12cbcea998e90b0af70074216335baa1b61c677e5ed6
 ARG JSON_VERSION=v3.11.3
+ARG JSON_SHA256=9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6
 RUN curl -fsSL -o httplib.h "https://raw.githubusercontent.com/yhirose/cpp-httplib/${HTTPLIB_VERSION}/httplib.h" \
- && curl -fsSL -o json.hpp "https://github.com/nlohmann/json/releases/download/${JSON_VERSION}/json.hpp"
+ && curl -fsSL -o json.hpp "https://github.com/nlohmann/json/releases/download/${JSON_VERSION}/json.hpp" \
+ && printf '%s  %s\n' "${HTTPLIB_SHA256}" httplib.h "${JSON_SHA256}" json.hpp | sha256sum -c -
 # Le SDK n'est pas dans le dépôt : il arrive par le contexte additionnel "sdk"
 # (compose : additional_contexts.sdk ; en ligne de commande : --build-context sdk=sdk/linux)
 COPY --from=sdk include/ sdk/include/
