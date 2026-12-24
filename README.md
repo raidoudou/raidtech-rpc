@@ -104,8 +104,9 @@ sequenceDiagram
     P-->>R: Jellyfin user id ✅
     R-->>U: "Enable your Discord status?" (avatar, name) · Confirm / Cancel
     U->>R: Confirm
-    R->>D: SDK client connects → Ready
     R-->>U: "Connected as Raid" + pause / unlink buttons
+    Note over R,D: Later, when playback starts
+    R->>D: SDK client connects → Ready
 ```
 
 A Discord account with no linked Jellyfin account is turned away with a friendly explanation.
@@ -143,6 +144,10 @@ Players only report their position every ~10 s, so the progress bar is anchored 
 player sent it (`LastPlaybackCheckIn`) rather than on the moment it was read: no lag on the bar.
 Discord is only contacted when something actually changes, which keeps updates far below presence
 rate limits.
+
+Discord counts an SDK connection as an online session, so the client only connects while something
+is playing (with sharing on and not snoozed) and disconnects after 30 s with nothing to show.
+Otherwise, linked users would appear online even with Discord closed.
 
 ---
 
