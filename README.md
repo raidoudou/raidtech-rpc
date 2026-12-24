@@ -104,7 +104,7 @@ sequenceDiagram
     P-->>R: Jellyfin user id ✅
     R-->>U: "Enable your Discord status?" (avatar, name) · Confirm / Cancel
     U->>R: Confirm
-    R-->>U: "Connected as Raid" + pause / unlink buttons
+    R-->>U: "Connected as (your name)" + pause / unlink buttons
     Note over R,D: Later, when playback starts
     R->>D: SDK client connects → Ready
 ```
@@ -234,23 +234,9 @@ plugin brings everything **inside Jellyfin**, so users never need to know the UR
 
 ### What users get
 
-```
-                                         ┌───────────────────────────────────┐
-                                         │ ◉ Discord Status               ✕  │
-                                         ├───────────────────────────────────┤
-                                         │ ● Sharing on               Raid   │
-                                         │ ┌───────────────────────────────┐ │
-                                         │ │ WATCHING RAIDTECH             │ │
-                                         │ │ ┌──────┐ Dirk Gently's Holi…  │ │
-                                         │ │ │poster│ S02E07 · That Is No… │ │
-                                         │ │ └───(◆)┘ Playing              │ │
-                                         │ └───────────────────────────────┘ │
-                                         │ [        Pause sharing        ]   │
-                                         │ [ Hide for 1 h ] [Until tomorrow] │
-                                         │ [    Unlink my Discord account  ] │
-                                         └───────────────────────────────────┘
-                                                                        (◉)●  ← floating button
-```
+<div align="center"> <img width="800" alt="Left, the panel opened with the floating button: sharing on, a preview of the Discord card, pause, hide for 1 h, until tomorrow and unlink. Right, the welcome prompt with Link my Discord account, Later and Don't ask again" src="docs/images/plugin.png" /> </div>
+
+The interface is in French. The series and the name are made up.
 
 | | Feature | Details |
 |---|---|---|
