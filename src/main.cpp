@@ -70,8 +70,13 @@ static void logf(const std::string& s)
     std::time_t t = std::time(nullptr);
     char buf[32];
     std::strftime(buf, sizeof buf, "%F %T", std::gmtime(&t));
+    // Une ligne de journal = un événement : les caractères de contrôle (sauts de ligne compris)
+    // venus de l'extérieur (paramètres de requête, réponses HTTP) sont remplacés par un espace.
+    std::string clean = s;
+    for (char& c : clean)
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
     std::lock_guard<std::mutex> l(logMu);
-    std::fprintf(stdout, "%s %s\n", buf, s.c_str());
+    std::fprintf(stdout, "%s %s\n", buf, clean.c_str());
     std::fflush(stdout);
 }
 
@@ -699,11 +704,20 @@ static TokenResp tokenRequest(httplib::Params p)
         t.error = "HTTP " + std::to_string(r->status) + " " + r->body.substr(0, 300);
         return t;
     }
-    t.ok = true;
-    t.access = j["access_token"].get<std::string>();
-    t.refresh = j.value("refresh_token", "");
-    t.scope = j.value("scope", "");
-    t.expiresIn = j.value("expires_in", (int64_t)0);
+    // Champ de type inattendu : json::type_error. Appelée depuis un thread détaché
+    // (scheduleRefresh), une exception non rattrapée terminerait le processus.
+    try {
+        t.access = j.at("access_token").get<std::string>();
+        t.refresh = j.value("refresh_token", "");
+        t.scope = j.value("scope", "");
+        t.expiresIn = j.value("expires_in", (int64_t)0);
+    } catch (const json::exception& e) {
+        t = TokenResp{};
+        t.error = std::string("réponse Discord inattendue: ") + e.what();
+        return t;
+    }
+    t.ok = !t.access.empty();
+    if (!t.ok) t.error = "access_token vide";
     return t;
 }
 
@@ -937,7 +951,9 @@ static void startSession(Account acc)
          " client(s) dans le processus)");
 }
 
-static void removeSession(const std::string& id, const std::string& why)
+// id par valeur : un appelant peut passer la clé de `sessions` elle-même (boucle sur la map),
+// que sessions.erase() libère avant le logf final.
+static void removeSession(const std::string id, const std::string& why)
 {
     auto it = sessions.find(id);
     if (it == sessions.end()) return;
@@ -1214,7 +1230,13 @@ static void setupHttp(httplib::Server& srv)
             int64_t now = nowSec();
             for (auto it = oauthStates.begin(); it != oauthStates.end();) it = (it->second.exp < now) ? oauthStates.erase(it) : std::next(it);
             for (auto it = linkTickets.begin(); it != linkTickets.end();) it = (it->second.second < now) ? linkTickets.erase(it) : std::next(it);
-            if (oauthStates.size() > 1000) { res.status = 429; return; }
+            // Plafond atteint (route publique, sans authentification) : on évince l'état le plus ancien
+            // au lieu de tout refuser, sinon 1001 requêtes bloqueraient toute liaison pendant 10 minutes.
+            while (oauthStates.size() >= 1000) {
+                auto oldest = std::min_element(oauthStates.begin(), oauthStates.end(),
+                                               [](const auto& a, const auto& b) { return a.second.exp < b.second.exp; });
+                oauthStates.erase(oldest);
+            }
             OAuthState st{now + 600, "", false};
             if (!ticket.empty()) {
                 auto t = linkTickets.find(ticket);
@@ -1654,6 +1676,13 @@ int main()
     saveAccounts(); // retire du disque les comptes non rattachables
 
     httplib::Server srv;
+    // Limites explicites, indépendantes des défauts de la version de cpp-httplib (corps illimité
+    // en v0.18.1, 100 Mo depuis) : aucune route n'attend plus que quelques formulaires courts.
+    srv.set_payload_max_length(64 * 1024);
+    srv.set_read_timeout(5, 0);
+    srv.set_write_timeout(10, 0);
+    srv.set_keep_alive_timeout(5);
+    srv.set_keep_alive_max_count(100);
     setupHttp(srv);
     backgroundThreads = 3;
     std::thread http([&] {
