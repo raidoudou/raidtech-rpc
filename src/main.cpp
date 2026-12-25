@@ -17,7 +17,6 @@
 #include "json.hpp"
 
 #include <openssl/crypto.h>
-#include <openssl/hmac.h>
 #include <sys/stat.h>
 
 // stb (paquet Debian libstb-dev, en-têtes seuls) : décodage du logo Jellyfin, encodage PNG des icônes
@@ -579,6 +578,7 @@ struct Account {
     int64_t expiresAt = 0;
     bool presence = true;     // l'utilisateur peut couper le partage sans délier
     int64_t snoozeUntil = 0;  // pause temporaire (epoch s), 0 = aucune
+    std::string webToken;     // secret du cookie de l'espace personnel ; disparaît avec le compte
 };
 
 // Ce qui est actuellement affiché sur Discord (aperçu pour le widget Jellyfin).
@@ -622,7 +622,8 @@ static void saveAccounts()
         arr.push_back({{"id", s->acc.id}, {"username", s->acc.username}, {"access_token", s->acc.access},
                        {"refresh_token", s->acc.refresh}, {"expires_at", s->acc.expiresAt},
                        {"presence", s->acc.presence}, {"jellyfin_user_id", s->acc.jellyfinUserId},
-                       {"authentik_uid", s->acc.authentikUid}, {"snooze_until", s->acc.snoozeUntil}});
+                       {"authentik_uid", s->acc.authentikUid}, {"snooze_until", s->acc.snoozeUntil},
+                       {"web_token", s->acc.webToken}});
     std::string path = cfg.dataDir + "/accounts.json", tmp = path + ".tmp";
     {
         std::ofstream o(tmp, std::ios::trunc);
@@ -676,6 +677,7 @@ static std::vector<Account> loadAccounts()
         a.jellyfinUserId = j.value("jellyfin_user_id", "");
         a.authentikUid = j.value("authentik_uid", "");
         a.snoozeUntil = j.value("snooze_until", (int64_t)0);
+        a.webToken = j.value("web_token", "");
         if (!a.id.empty() && !a.access.empty()) out.push_back(a);
     }
     return out;
@@ -890,6 +892,7 @@ static void scheduleRefresh(const std::string& id);
 static void startSession(Account acc)
 {
     const std::string id = acc.id;
+    if (acc.webToken.empty()) acc.webToken = randomHex(32); // nouveau lien, ou compte d'avant ce champ
     auto& slot = sessions[id];
 
     if (slot && slot->client) { // compte déjà actif : mise à jour (jeton, liens)
@@ -1112,41 +1115,62 @@ static std::map<std::string, std::pair<std::string, int64_t>> linkTickets;
 struct PendingLink { Account acc; bool popup = false; int64_t exp = 0; };
 static std::map<std::string, PendingLink> pendingLinks;
 
-static bool adminAuthed(const httplib::Request& req)
+// Sessions d'administration ouvertes (mémoire seulement : un redémarrage déconnecte).
+struct AdminSession { std::string csrf; int64_t exp = 0; };
+static std::map<std::string, AdminSession> adminSessions;
+static constexpr int64_t adminSessionSeconds = 12 * 3600;
+
+static bool sameSecret(const std::string& a, const std::string& b)
 {
-    std::string k = req.get_param_value("k");
-    return !cfg.adminKey.empty() && k.size() == cfg.adminKey.size() &&
-           CRYPTO_memcmp(k.data(), cfg.adminKey.data(), k.size()) == 0;
+    return !b.empty() && a.size() == b.size() && CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0;
 }
 
-static std::string sign(const std::string& discordId)
+// Valeur du cookie `name`, "" s'il est absent.
+static std::string cookieValue(const httplib::Request& req, const std::string& name)
 {
-    unsigned char out[EVP_MAX_MD_SIZE];
-    unsigned int len = 0;
-    std::string msg = "rpc-session:" + discordId;
-    HMAC(EVP_sha256(), cfg.adminKey.data(), (int)cfg.adminKey.size(), reinterpret_cast<const unsigned char*>(msg.data()),
-         msg.size(), out, &len);
-    return toHex(out, len);
+    std::istringstream in(req.get_header_value("Cookie"));
+    for (std::string part; std::getline(in, part, ';');) {
+        part.erase(0, part.find_first_not_of(' '));
+        if (part.compare(0, name.size() + 1, name + "=") == 0) return part.substr(name.size() + 1);
+    }
+    return "";
 }
 
-static std::string sessionCookie(const std::string& discordId)
+// Session d'administration du visiteur, si son cookie est valide.
+static std::optional<AdminSession> adminSession(const httplib::Request& req)
 {
-    return "rpc=" + discordId + "." + sign(discordId) + "; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax";
+    std::lock_guard<std::mutex> l(stateMu);
+    auto it = adminSessions.find(cookieValue(req, "rpc_admin"));
+    if (it == adminSessions.end() || it->second.exp < nowSec()) return std::nullopt;
+    return it->second;
 }
 
-// ID Discord du visiteur si son cookie est valide.
+// Action d'administration : session valide ET jeton anti-CSRF. SameSite=Strict ne suffit pas, les
+// autres sous-domaines (Jellyfin, Authentik…) comptent comme le même site.
+static bool adminAction(const httplib::Request& req)
+{
+    auto s = adminSession(req);
+    return s && sameSecret(req.get_param_value("csrf"), s->csrf);
+}
+
+static std::string sessionCookie(const std::string& discordId, const std::string& webToken)
+{
+    return "rpc=" + discordId + "." + webToken + "; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax";
+}
+
+// ID Discord du visiteur si son cookie correspond au jeton du compte lié. Délier supprime le
+// compte et son jeton : tous les cookies déjà émis sont révoqués. (Hors thread principal.)
 static std::string cookieUser(const httplib::Request& req)
 {
-    std::string c = req.get_header_value("Cookie");
-    size_t p = c.find("rpc=");
-    while (p != std::string::npos && p > 0 && c[p - 1] != ' ' && c[p - 1] != ';') p = c.find("rpc=", p + 1);
-    if (p == std::string::npos) return "";
-    std::string v = c.substr(p + 4, c.find(';', p) == std::string::npos ? std::string::npos : c.find(';', p) - p - 4);
+    std::string v = cookieValue(req, "rpc");
     size_t dot = v.find('.');
     if (dot == std::string::npos) return "";
-    std::string id = v.substr(0, dot), mac = v.substr(dot + 1), want = sign(id);
-    if (mac.size() != want.size() || CRYPTO_memcmp(mac.data(), want.data(), mac.size()) != 0) return "";
-    return id;
+    std::string id = v.substr(0, dot), token = v.substr(dot + 1);
+    bool ok = onMain([id, token] {
+        auto it = sessions.find(id);
+        return it != sessions.end() && sameSecret(token, it->second->acc.webToken);
+    });
+    return ok ? id : "";
 }
 
 static std::string page(const std::string& title, const std::string& body)
@@ -1369,14 +1393,18 @@ static void setupHttp(httplib::Server& srv)
             pendingLinks.erase(it);
         }
         Account acc = p.acc;
-        onMain([acc] {
+        std::string webToken = onMain([acc] {
             auto it = sessions.find(acc.id);
             Account a = acc;
-            if (it != sessions.end()) a.presence = it->second->acc.presence;
+            if (it != sessions.end()) {
+                a.presence = it->second->acc.presence;
+                a.webToken = it->second->acc.webToken; // déjà lié : les autres appareils restent connectés
+            }
             startSession(a);
+            return sessions.at(acc.id)->acc.webToken;
         });
         logf("compte lié: " + acc.username + " (" + acc.id + ") → Jellyfin " + acc.jellyfinUserId);
-        res.set_header("Set-Cookie", sessionCookie(acc.id));
+        res.set_header("Set-Cookie", sessionCookie(acc.id, webToken));
         if (p.popup) { // liaison lancée depuis Jellyfin : on prévient la page Jellyfin et on ferme la fenêtre
             html(res, "Statut Discord activé ✅",
                  "<p>C'est fait, <b>" + htmlEscape(acc.username) + "</b> ! Ce que tu regardes s'affichera sur ton profil Discord.</p>"
@@ -1566,38 +1594,79 @@ static void setupHttp(httplib::Server& srv)
         jsonOut(res, {{"ok", true}});
     });
 
-    // ---- administration (clé)
-    srv.Get("/admin", [html](const httplib::Request& req, httplib::Response& res) {
-        if (!adminAuthed(req)) { html(res, "Raidtech RPC", "<p>Accès refusé.</p>", 403); return; }
-        const std::string k = urlEncode(req.get_param_value("k"));
-        std::string rows = onMain([k] {
+    // ---- administration : la clé n'est envoyée qu'une fois, dans le corps du formulaire de connexion
+    static const std::string adminCookieAttrs = "; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=";
+    auto loginPage = [html](httplib::Response& res, const std::string& error, int status) {
+        html(res, "Raidtech RPC — administration",
+             (error.empty() ? "" : "<p><b>" + htmlEscape(error) + "</b></p>") +
+               "<form method=post action='/admin/login'><p><label for=key>Clé d'administration</label><br>"
+               "<input id=key name=key type=password autocomplete=current-password required autofocus "
+               "style='font:inherit;padding:9px;width:100%;box-sizing:border-box'></p><button>Se connecter</button></form>",
+             status);
+    };
+
+    srv.Get("/admin", [html, loginPage](const httplib::Request& req, httplib::Response& res) {
+        res.set_header("X-Frame-Options", "DENY");
+        auto admin = adminSession(req);
+        if (!admin) { loginPage(res, "", 200); return; }
+        const std::string csrf = "<input type=hidden name=csrf value='" + admin->csrf + "'>";
+        std::string rows = onMain([csrf] {
             std::string r;
             for (auto& [id, s] : sessions) {
+                const std::string fields = csrf + "<input type=hidden name=id value='" + htmlEscape(id) + "'>";
                 r += "<tr><td>" + htmlEscape(s->acc.username) + "<br><code>" + htmlEscape(id) + "</code></td><td><code>" +
                      htmlEscape(s->acc.jellyfinUserId.substr(0, 8)) + "</code></td><td>" + htmlEscape(s->status) + "</td><td>" +
                      (s->acc.presence ? "" : "<b>pause</b> ") + htmlEscape(s->nowLabel.empty() ? "—" : s->nowLabel) +
                      "<br><span class=m>" + htmlEscape(s->lastResult) + "</span></td><td>" +
                      std::to_string(std::max<int64_t>(0, s->acc.expiresAt - nowSec()) / 3600) + " h</td><td>"
-                     "<a href='/admin/refresh?id=" + urlEncode(id) + "&k=" + k + "'>refresh</a> · "
-                     "<a href='/admin/unlink?id=" + urlEncode(id) + "&k=" + k + "'>délier</a></td></tr>";
+                     "<form method=post action='/admin/refresh'>" + fields + "<button class=sec>Rafraîchir</button></form>"
+                     "<form method=post action='/admin/unlink'>" + fields + "<button class=sec>Délier</button></form></td></tr>";
             }
             return r;
         });
         html(res, "Raidtech RPC — administration",
              "<table><tr><th>Discord</th><th>Jellyfin</th><th>SDK</th><th>Présence</th><th>Jeton</th><th></th></tr>" +
-               (rows.empty() ? "<tr><td colspan=6>Aucun compte lié.</td></tr>" : rows) + "</table>");
+               (rows.empty() ? "<tr><td colspan=6>Aucun compte lié.</td></tr>" : rows) + "</table>"
+               "<p><form method=post action='/admin/logout'>" + csrf + "<button class=sec>Se déconnecter</button></form></p>");
     });
-    srv.Get("/admin/refresh", [](const httplib::Request& req, httplib::Response& res) {
-        if (!adminAuthed(req)) { res.status = 403; return; }
+    srv.Post("/admin/login", [loginPage](const httplib::Request& req, httplib::Response& res) {
+        res.set_header("X-Frame-Options", "DENY");
+        if (!sameSecret(req.get_param_value("key"), cfg.adminKey)) {
+            logf("administration: clé refusée");
+            loginPage(res, "Clé incorrecte.", 403);
+            return;
+        }
+        const std::string sid = randomHex(32);
+        {
+            std::lock_guard<std::mutex> l(stateMu);
+            const int64_t now = nowSec();
+            for (auto it = adminSessions.begin(); it != adminSessions.end();) it = (it->second.exp < now) ? adminSessions.erase(it) : std::next(it);
+            adminSessions[sid] = AdminSession{randomHex(32), now + adminSessionSeconds};
+        }
+        logf("administration: connexion");
+        res.set_header("Set-Cookie", "rpc_admin=" + sid + adminCookieAttrs + std::to_string(adminSessionSeconds));
+        res.set_redirect("/admin", 303);
+    });
+    srv.Post("/admin/logout", [](const httplib::Request& req, httplib::Response& res) {
+        if (!adminAction(req)) { res.status = 403; return; }
+        {
+            std::lock_guard<std::mutex> l(stateMu);
+            adminSessions.erase(cookieValue(req, "rpc_admin"));
+        }
+        res.set_header("Set-Cookie", "rpc_admin=" + adminCookieAttrs + "0");
+        res.set_redirect("/admin", 303);
+    });
+    srv.Post("/admin/refresh", [](const httplib::Request& req, httplib::Response& res) {
+        if (!adminAction(req)) { res.status = 403; return; }
         std::string id = req.get_param_value("id");
         onMain([id] { scheduleRefresh(id); });
-        res.set_redirect("/admin?k=" + urlEncode(req.get_param_value("k")));
+        res.set_redirect("/admin", 303);
     });
-    srv.Get("/admin/unlink", [](const httplib::Request& req, httplib::Response& res) {
-        if (!adminAuthed(req)) { res.status = 403; return; }
+    srv.Post("/admin/unlink", [](const httplib::Request& req, httplib::Response& res) {
+        if (!adminAction(req)) { res.status = 403; return; }
         std::string id = req.get_param_value("id");
         onMain([id] { removeSession(id, "par l'administrateur"); });
-        res.set_redirect("/admin?k=" + urlEncode(req.get_param_value("k")));
+        res.set_redirect("/admin", 303);
     });
 }
 
