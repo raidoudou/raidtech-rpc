@@ -409,6 +409,6 @@ Plugin endpoints, on the Jellyfin server:
 
 Made with ☕ for **Raidtech Media Server**
 
-<sub>Not affiliated with Discord or Jellyfin. The user-facing pages are in French.</sub>
+<sub>[MIT license](LICENSE), except the Discord Social SDK, which is not included. Not affiliated with Discord or Jellyfin. The user-facing pages are in French.</sub>
 
 </div>
