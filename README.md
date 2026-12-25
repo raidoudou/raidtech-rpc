@@ -165,7 +165,7 @@ Otherwise, linked users would appear online even with Discord closed.
 - ✅ **No silent linking.** Every link ends on a confirmation page showing the exact Discord
   account; nothing is saved before *Confirm*.
 - ⏯️ **User control.** Each user can pause, snooze or unlink, from Jellyfin or from their own page
-  (signed cookie).
+  (per-account cookie, revoked as soon as the account is unlinked).
 - ℹ️ The `sdk.social_layer_presence` scope also covers friend-list permissions on Discord's consent
   screen. This service doesn't use them.
 
@@ -343,7 +343,7 @@ The script builds with the official .NET 10 SDK image (no local SDK needed), zip
 | `DISCORD_APP_ID` | — | Discord application ID |
 | `DISCORD_CLIENT_SECRET` | — | Existing client secret (don't reset it if other services share the app) |
 | `RPC_PUBLIC_URL` | `https://rpc.raidtech.xyz` | Public URL; the redirect URI is `<url>/oauth/callback` |
-| `RPC_ADMIN_KEY` | — | Admin page key + cookie signing key (≥ 16 chars) |
+| `RPC_ADMIN_KEY` | — | Admin page key, typed into the login form (≥ 16 chars) |
 | `RPC_PLUGIN_SECRET` | — | Shared secret with the Jellyfin plugin (≥ 24 chars); empty disables the plugin API |
 | `RPC_OAUTH_PROMPT` | `none` | `none` = skip the consent screen when already granted |
 | `JELLYFIN_URL` | — | Internal Jellyfin URL (API) |
@@ -364,7 +364,7 @@ The script builds with the official .NET 10 SDK image (no local SDK needed), zip
 | `/` | everyone | Enable the status, then pause / unlink |
 | `/link` → `/oauth/callback` → `/link/confirm` | everyone | Discord OAuth flow, then explicit confirmation |
 | `/api/plugin/*` | Jellyfin plugin | Status, pause, snooze, unlink, link ticket, prompt dismissal (shared secret) |
-| `/admin?k=…` | admin | Linked accounts, SDK status, now playing, refresh / unlink |
+| `/admin` | admin | Login form (12 h session, HTTPS only), then linked accounts, SDK status, now playing, refresh / unlink |
 | `/icon/jellyfin.png` · `/icon/pause.png` | Discord | Small badges shown on the presence |
 | `/healthz` | Docker | Health probe |
 
